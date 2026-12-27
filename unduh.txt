@@ -1,25 +1,77 @@
+import os
 import socket
+import subprocess
+import sys
 import threading
 
-# Hanya port tambahan (22 dan 80 dilewati karena sudah aktif)
-PORTS = [21, 139, 443, 445, 3306, 8080]
+# Pastikan script dijalankan dengan sudo/root
+if os.geteuid() != 0:
+    print("[-] Harap jalankan script ini dengan sudo: sudo python3 unduh.py")
+    sys.exit(1)
 
-def listen_port(port):
+# Port dan banner palsu yang dikirim saat discan nmap -sV
+SERVICES = {
+    21: b"220 (vsFTPd 3.0.3)\r\n",
+    139: b"",
+    443: b"",
+    445: b"",
+    3306: b"\x4a\x00\x00\x00\x0a5.7.42-0ubuntu0.18.04.1\x00",
+    8080: b"HTTP/1.1 200 OK\r\nServer: nginx/1.24.0\r\n\r\n",
+}
+
+def setup_firewall():
+    print("[*] Mengonfigurasi dan me-reload firewall (UFW)...")
+    try:
+        # Pastikan port 22 & 80 tetap diizinkan agar tidak terkunci
+        ports_to_allow = ["22", "80"] + [str(p) for p in SERVICES.keys()]
+        for p in ports_to_allow:
+            subprocess.run(
+                ["ufw", "allow", f"{p}/tcp"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        # Aktifkan UFW (jika belum aktif) dan reload
+        subprocess.run(
+            ["ufw", "--force", "enable"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["ufw", "reload"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        print("[+] Firewall UFW aktif dan port sudah diizinkan.")
+    except FileNotFoundError:
+        print("[!] UFW tidak ditemukan, melewati pengaturan firewall.")
+
+def listen_port(port, banner):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        s.bind(('0.0.0.0', port))
+        s.bind(("0.0.0.0", port))
         s.listen(5)
         print(f"[+] Port {port} aktif (OPEN)")
         while True:
             conn, addr = s.accept()
+            if banner:
+                try:
+                    conn.sendall(banner)
+                except OSError:
+                    pass
             conn.close()
     except OSError as e:
         print(f"[-] Port {port} dilewati ({e})")
 
-for p in PORTS:
-    t = threading.Thread(target=listen_port, args=(p,), daemon=True)
-    t.start()
+if __name__ == "__main__":
+    setup_firewall()
+    print("")
+    for port, banner in SERVICES.items():
+        t = threading.Thread(target=listen_port, args=(port, banner), daemon=True)
+        t.start()
 
-print("\nPort tambahan siap discan! Tekan Ctrl+C untuk berhenti.")
-input()
+    print("\nSemua port siap discan! Biarkan terminal ini terbuka (Ctrl+C untuk stop).")
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        print("\n[*] Skrip dihentikan.")
